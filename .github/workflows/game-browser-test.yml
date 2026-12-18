@@ -1,0 +1,54 @@
+name: Game browser smoke test
+on:
+  push:
+    branches: [qa/browser-smoke]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          python3 -m http.server 8765 > /tmp/game-server.log 2>&1 &
+          node <<'JS'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          (async () => {
+            const browser = await chromium.launch();
+            try {
+              const page = await browser.newPage({viewport:{width:1280,height:800}});
+              const errors=[];
+              page.on('pageerror',e=>{errors.push(e.message);console.log('PAGE ERROR',e.message)});
+              await page.goto('http://127.0.0.1:8765/index.html',{waitUntil:'domcontentloaded'});
+              await page.getByText('01 작전 시작',{exact:false}).first().click({timeout:30000});
+              await page.getByText('싱글 플레이',{exact:true}).click();
+              await page.getByRole('button',{name:'게임 시작',exact:true}).click();
+              await page.waitForTimeout(1500);
+              const state=()=>page.evaluate(()=>({run,timeLeft,x:p.x,y:p.y}));
+              const before=await state();
+              await page.keyboard.down('d');
+              await page.waitForTimeout(1500);
+              await page.keyboard.up('d');
+              const after=await state();
+              console.log(JSON.stringify({before,after,errors}));
+              await page.screenshot({path:'game-test.png'});
+              assert.equal(after.run,true);
+              assert.ok(after.timeLeft<before.timeLeft,'Timer must advance');
+              assert.ok(after.x!==before.x || after.y!==before.y,'Movement must work');
+              assert.equal(errors.length,0,'Unexpected page errors');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-test
+          path: game-test.png
